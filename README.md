@@ -10,6 +10,16 @@ should work on any Android 16+ phone with Bluetooth LE.
 > Not affiliated with or endorsed by Polar Electro. "Polar" and "H10" are used only to name the
 > sensor this app works with.
 
+## Screenshots
+
+| Live view | Records | Record: heart rate |
+|---|---|---|
+| <img src="docs/screenshots/home.png" width="240"> | <img src="docs/screenshots/records.png" width="240"> | <img src="docs/screenshots/record_chart.png" width="240"> |
+
+| Record: zones | Record: HRV and breathing | Export |
+|---|---|---|
+| <img src="docs/screenshots/record_zones.png" width="240"> | <img src="docs/screenshots/record_stats.png" width="240"> | <img src="docs/screenshots/export.png" width="240"> |
+
 ## What it does
 
 - **Live view**: heart rate (big number, beating heart), current heart-rate zone, breathing rate,
