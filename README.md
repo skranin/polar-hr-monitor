@@ -1,0 +1,114 @@
+# Polar H10 Heart Rate Monitor
+
+A small personal Android app (plus a Mac command-line script) that talks **directly** to a
+Polar H10 chest strap over Bluetooth. No Polar account, no cloud, no sign-in: the data stays on
+your phone until you export it.
+
+It was built for one phone (a Samsung Galaxy Z Fold 7) and is not published to any store, but it
+should work on any Android 16+ phone with Bluetooth LE.
+
+> Not affiliated with or endorsed by Polar Electro. "Polar" and "H10" are used only to name the
+> sensor this app works with.
+
+## What it does
+
+- **Live view**: heart rate (big number, beating heart), current heart-rate zone, breathing rate,
+  sensor battery and connection status.
+- **Recording**: one tap to start/stop. While recording, the app saves:
+  - heart rate (≈1/s) and beat-to-beat RR intervals,
+  - raw ECG (130 Hz, µV),
+  - accelerometer (25 Hz), used to estimate breathing rate.
+- **Runs in the background**: recording continues with the screen off or while you use other apps,
+  until you stop it or exit from the notification. Data is written to disk as it arrives, so
+  multi-day recordings don't fill memory.
+- **Keep screen on** toggle for workouts.
+- **Records**: list of sessions (date and time), each with an activity icon you can change
+  (general, running, wrestling, yoga, weight lifting). A record shows:
+  - heart-rate chart over coloured zone bands, with a scrubber,
+  - time in each heart-rate zone (zones are 50–100 % of your max HR, default 190, adjustable),
+  - HRV: RMSSD, SDNN, pNN50, mean RR,
+  - breathing rate (average / min / max, and how much of the session it could be measured).
+- **Export**: one ZIP per record, or for a date range (all, last 7/30 days, this/last year,
+  custom). Every export contains everything, with absolute timestamps on every row:
+
+  | File | Contents |
+  |---|---|
+  | `summary.csv` | one row per record: times, duration, activity, HR stats, HRV, breathing |
+  | `heart_rate.csv` | every HR reading, RR intervals, skin contact |
+  | `hrv.csv` | RMSSD per window |
+  | `breathing.csv` | breathing rate per 30 s window, with status (ok / moving / unclear) |
+  | `ecg/ecg_<id>.csv` | raw ECG in µV |
+  | `accelerometer/acc_<id>.csv` | raw accelerometer in milli-g |
+
+## Notes on the measurements
+
+- **HRV** uses RR intervals from the strap; beats outside 300–2000 ms or more than 20 % away from
+  the local median are dropped as artifacts.
+- **Breathing** is estimated from chest movement and only works when you are still (sitting, lying,
+  sleeping). During exercise it reports "moving" instead of guessing.
+- None of this is a medical device.
+
+## Using the app
+
+1. Put on the strap (moisten the electrodes) and open the app. It finds the first nearby
+   `Polar …` sensor and connects; the battery level appears when connected.
+2. Press **Start recording**. Press **Stop recording** when done.
+3. **Show records** opens the list. Tap a record for details, tap its icon to set the activity,
+   use the share icon to export it, or the bin to delete it.
+4. To leave the sensor alone, use **Exit** in the app's notification (or swipe the app away when not
+   recording).
+
+## Building and installing
+
+Requirements: Android Studio or the Android SDK (compile SDK 37), JDK 17+, a phone with USB
+debugging enabled.
+
+```sh
+cd android
+./gradlew assembleDebug                 # build
+./gradlew testDebugUnitTest             # unit tests (parsers, HRV, breathing, export)
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Create `android/local.properties` with `sdk.dir=/path/to/Android/sdk` if Gradle can't find the SDK.
+
+## Mac script
+
+`h10_monitor.py` is a minimal macOS/desktop tool that streams heart rate and, optionally, raw ECG to
+the terminal or CSV files.
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python h10_monitor.py --scan                     # list nearby BLE devices
+.venv/bin/python h10_monitor.py                            # heart rate
+.venv/bin/python h10_monitor.py --ecg                      # heart rate + raw ECG
+.venv/bin/python h10_monitor.py --csv hr.csv --ecg-csv ecg.csv
+```
+
+## How it talks to the sensor
+
+- Heart rate and RR intervals: the standard Bluetooth Heart Rate Service (`0x180D` / `0x2A37`).
+- Battery: Battery Service (`0x180F`).
+- ECG and accelerometer: Polar's PMD service (`FB005C80-02E7-F387-1CAD-8ACD2D8DF0C8`), started with
+  the documented PMD control-point commands. No Polar SDK is used.
+
+## Project layout
+
+```
+android/app/src/main/java/dev/hrmonitor/
+  HeartRateMonitor.kt   BLE connection, GATT queue, streams
+  HrParser.kt           Heart Rate Measurement parser
+  PmdParser.kt          Polar PMD commands and ECG/accelerometer frames
+  Recorder.kt           writes a recording to disk while it runs
+  SensorService.kt      foreground service that keeps the sensor connected
+  Analysis.kt           HRV and breathing estimation
+  RecordStore.kt        record folders, metadata, loading
+  Summaries.kt          cached per-record statistics
+  Exporter.kt           ZIP export (runs in ExportService)
+  ui/                   Jetpack Compose screens
+h10_monitor.py          Mac script
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
