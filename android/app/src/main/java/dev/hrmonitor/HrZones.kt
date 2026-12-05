@@ -25,6 +25,40 @@ object HrZones {
     }
 
     /**
+     * Highest heart rate held for at least [holdSec] seconds (the lowest reading in the best
+     * such stretch). A single wrong reading from a loose strap can't raise it.
+     */
+    fun sustainedMax(points: List<HrPoint>, holdSec: Float = 5f): Int {
+        var best = 0
+        var j = 0
+        for (i in points.indices) {
+            if (j < i) j = i
+            // Extend the window to cover holdSec, without gaps in the data.
+            while (j + 1 < points.size && points[j].tSec - points[i].tSec < holdSec &&
+                points[j + 1].tSec - points[j].tSec <= 2.5f) j++
+            if (points[j].tSec - points[i].tSec < holdSec) continue
+            var min = Int.MAX_VALUE
+            for (k in i..j) if (points[k].bpm < min) min = points[k].bpm
+            if (min > best) best = min
+        }
+        return best
+    }
+
+    /**
+     * Raises the max HR setting if this record went higher (held for 5 s). Returns the new
+     * max, or null if unchanged.
+     */
+    fun updateMaxFrom(dir: java.io.File): Int? {
+        val peak = sustainedMax(RecordStore.loadHr(java.io.File(dir, RecordStore.HR_FILE)).points)
+        if (peak <= Settings.maxHr.value || peak > MAX_PLAUSIBLE) return null
+        Settings.setMaxHr(peak)
+        return peak
+    }
+
+    /** Above this a reading is surely an error, not a heart rate. */
+    private const val MAX_PLAUSIBLE = 230
+
+    /**
      * Seconds spent in each zone (index 0..4); gaps longer than [gapSec]
      * (sensor dropouts) are not counted.
      */

@@ -45,9 +45,14 @@ object Exporter {
     private var job: Job? = null
 
     /** One ZIP with everything for all [records]: summary, heart rate, HRV, breathing, raw ECG and motion. */
-    fun exportZip(ctx: Context, records: List<RecordInfo>, dest: Uri) {
+    fun exportZip(ctx: Context, records: List<RecordInfo>, dest: Uri, deleteAfter: Boolean = false) {
         val sorted = records.sortedBy { it.startMs }
-        run(ctx, dest, "Exported ${sorted.size} record(s)") { out ->
+        run(
+            ctx, dest,
+            if (deleteAfter) "Exported ${sorted.size} record(s) and deleted them from the phone"
+            else "Exported ${sorted.size} record(s)",
+            onSuccess = { if (deleteAfter) RecordStore.delete(sorted) },
+        ) { out ->
             writeZip(out, sorted, ecg = true, acc = true)
         }
     }
@@ -62,7 +67,11 @@ object Exporter {
         if (_state.value is State.Finished) _state.value = State.Idle
     }
 
-    private fun run(ctx: Context, dest: Uri, doneMessage: String, block: suspend (OutputStream) -> Unit) {
+    private fun run(
+        ctx: Context, dest: Uri, doneMessage: String,
+        onSuccess: () -> Unit = {},
+        block: suspend (OutputStream) -> Unit,
+    ) {
         if (job?.isActive == true) return
         val app = ctx.applicationContext
         _state.value = State.Running(0, 1, "Starting…")
@@ -70,6 +79,8 @@ object Exporter {
         job = scope.launch {
             val result = try {
                 app.contentResolver.openOutputStream(dest)!!.buffered(1 shl 20).use { block(it) }
+                // Only after the file is completely written (e.g. delete the exported records).
+                onSuccess()
                 State.Finished(true, doneMessage)
             } catch (e: CancellationException) {
                 State.Finished(false, "Export cancelled")

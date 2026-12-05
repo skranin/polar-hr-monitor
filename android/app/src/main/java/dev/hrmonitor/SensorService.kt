@@ -84,10 +84,7 @@ class SensorService : Service() {
 
     private fun exit() {
         Log.i(TAG, "Exit from notification")
-        Recorder.stop(this) // saves a recording in progress
-        HeartRateMonitor.stop()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        AppExit.exit(this) // saves a recording in progress, then closes the app completely
     }
 
     private fun build(): Notification {

@@ -127,12 +127,21 @@ object Recorder {
         _points.update { pts -> (pts + added).sortedBy { it.tSec } }
     }
 
-    fun stop(ctx: Context) {
-        val current = _active.value ?: return
+    fun notifyMaxHr(ctx: Context, maxHr: Int) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(
+                ctx.applicationContext, "New max heart rate: $maxHr bpm. Zones updated.", android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    /** Stops and saves the recording. The returned job finishes once it is saved. */
+    fun stop(ctx: Context): Job? {
+        val current = _active.value ?: return null
         val j = job
         job = null
         HeartRateMonitor.setStreams(ecg = false, acc = true) // keep motion for live breathing
-        scope.launch {
+        return scope.launch {
             j?.cancelAndJoin()
             if (_points.value.isEmpty()) {
                 current.dir.deleteRecursively() // nothing recorded
@@ -140,6 +149,7 @@ object Recorder {
                 val meta = current.meta.copy(endMs = System.currentTimeMillis())
                 RecordStore.writeMeta(current.dir, meta)
                 RecordStore.mergeFilled(current.dir) // beats recovered during the recording
+                HrZones.updateMaxFrom(current.dir)?.let { notifyMaxHr(ctx, it) }
                 Summaries.get(current.dir, meta) // analyze now, so the list opens instantly
             }
             _active.value = null

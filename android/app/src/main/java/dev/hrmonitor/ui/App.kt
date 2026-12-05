@@ -1,5 +1,18 @@
 package dev.hrmonitor.ui
 
+import dev.hrmonitor.AppExit
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -180,6 +193,7 @@ private fun HomeScreen(
                 Text("HR Monitor", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f))
                 ScreenOnToggle(keepOn) { Settings.setKeepScreenOn(!keepOn) }
+                ExitButton()
             }
 
             // ---- Live card: takes all the free space ----
@@ -227,16 +241,58 @@ private fun RecordsScreen(
     onExport: () -> Unit,
     onBack: () -> Unit,
 ) {
+    // Folder paths of selected records; selection mode while not empty. Long-press starts it.
+    var selected by rememberSaveable { mutableStateOf(setOf<String>()) }
+    val list = records.orEmpty()
+    // Drop selections of records that no longer exist.
+    val sel = selected.filter { p -> list.any { it.dir.path == p } }.toSet()
+    val selecting = sel.isNotEmpty()
+    var menu by remember { mutableStateOf(false) }
+    // What the confirmation dialog would delete; null = no dialog.
+    var confirm by remember { mutableStateOf<List<RecordInfo>?>(null) }
+
+    BackHandler(enabled = selecting) { selected = emptySet() }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Records") },
+                title = { Text(if (selecting) "${sel.size} selected" else "Records") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    if (selecting) {
+                        IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Filled.Close, contentDescription = "Cancel selection") }
+                    } else {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    }
                 },
                 actions = {
-                    IconButton(onClick = onExport, enabled = !records.isNullOrEmpty()) {
-                        Icon(Icons.Filled.Share, contentDescription = "Export")
+                    if (selecting) {
+                        IconButton(onClick = { selected = list.map { it.dir.path }.toSet() }) {
+                            Icon(Icons.Filled.SelectAll, contentDescription = "Select all")
+                        }
+                        IconButton(onClick = { confirm = list.filter { it.dir.path in sel } }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Delete selected")
+                        }
+                    } else {
+                        IconButton(onClick = onExport, enabled = list.isNotEmpty()) {
+                            Icon(Icons.Filled.Share, contentDescription = "Export")
+                        }
+                        Box {
+                            IconButton(onClick = { menu = true }, enabled = list.isNotEmpty()) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "More")
+                            }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Select records") },
+                                    leadingIcon = { Icon(Icons.Filled.Checklist, contentDescription = null) },
+                                    onClick = { menu = false; list.firstOrNull()?.let { selected = setOf(it.dir.path) } },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete all records…", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = { Icon(Icons.Filled.DeleteForever, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                    onClick = { menu = false; confirm = list },
+                                )
+                            }
+                        }
                     }
                 },
             )
@@ -259,11 +315,53 @@ private fun RecordsScreen(
                         modifier = itemModifier,
                     )
                 }
+            } else if (!selecting) {
+                item {
+                    Text(
+                        "Long-press a record to select several.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = itemModifier,
+                    )
+                }
             }
-            items(records.orEmpty(), key = { it.dir.path }) { rec ->
-                RecordRow(rec, itemModifier) { onOpen(rec) }
+            items(list, key = { it.dir.path }) { rec ->
+                val path = rec.dir.path
+                RecordRow(
+                    rec, itemModifier,
+                    selecting = selecting,
+                    selected = path in sel,
+                    onClick = {
+                        if (selecting) selected = if (path in sel) sel - path else sel + path
+                        else onOpen(rec)
+                    },
+                    onLongClick = { selected = sel + path },
+                )
             }
         }
+    }
+
+    confirm?.let { toDelete ->
+        val hours = toDelete.sumOf { it.summary.durationSec } / 3600.0
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(if (toDelete.size == list.size && list.size > 1) "Delete all records?" else "Delete ${toDelete.size} record(s)?") },
+            text = {
+                Text(
+                    "${toDelete.size} record(s), ${String.format(java.util.Locale.US, "%.1f", hours)} hours, " +
+                        "including their ECG and motion data. This can't be undone; export them first " +
+                        "if you want to keep a copy."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    selected = emptySet()
+                    Thread { RecordStore.delete(toDelete) }.start()
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -401,6 +499,45 @@ private fun HeroCard(modifier: Modifier, onRequestPermissions: () -> Unit, onOpe
 }
 
 /**
+ * Closes the app completely (asks first if recording). Shows progress while it saves and
+ * finishes the sensor backup.
+ */
+@Composable
+private fun ExitButton() {
+    val context = LocalContext.current
+    val recording by Recorder.active.collectAsState()
+    val step by AppExit.step.collectAsState()
+    var confirm by remember { mutableStateOf(false) }
+    IconButton(onClick = { if (recording != null) confirm = true else AppExit.exit(context) }) {
+        Icon(Icons.Filled.PowerSettingsNew, contentDescription = "Exit app")
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Stop recording and exit?") },
+            text = { Text("The recording is saved, and the app disconnects from the strap and closes completely.") },
+            confirmButton = {
+                TextButton(onClick = { confirm = false; AppExit.exit(context) }) { Text("Stop & exit") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+        )
+    }
+    step?.let { s ->
+        AlertDialog(
+            onDismissRequest = {},
+            confirmButton = {},
+            title = { Text("Exiting") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                    Text(s)
+                }
+            },
+        )
+    }
+}
+
+/**
  * Keep-screen-on switch. Off: plain outline, grey "Auto-off". On: filled amber, "Screen on".
  */
 @Composable
@@ -534,10 +671,23 @@ private fun BreathingLine(reading: LiveBreathing.Reading) {
     if (note != null) Text(note, style = MaterialTheme.typography.bodySmall, color = muted)
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RecordRow(rec: RecordInfo, modifier: Modifier, onClick: () -> Unit) {
-    Card(onClick = onClick, modifier = modifier) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun RecordRow(
+    rec: RecordInfo,
+    modifier: Modifier,
+    selecting: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    Card(
+        modifier = modifier.clip(CardDefaults.shape).combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        colors = if (selected) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+            else CardDefaults.cardColors(),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(start = if (selecting) 4.dp else 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (selecting) Checkbox(checked = selected, onCheckedChange = { onClick() })
             Text(
                 rec.name,
                 style = MaterialTheme.typography.titleMedium,

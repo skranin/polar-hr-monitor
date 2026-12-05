@@ -313,8 +313,12 @@ object RecordStore {
         return true
     }
 
-    fun delete(rec: RecordInfo) {
-        rec.dir.deleteRecursively()
+    fun delete(rec: RecordInfo) = delete(listOf(rec))
+
+    /** Deletes records (never the one being recorded). */
+    fun delete(recs: Collection<RecordInfo>) {
+        val recording = Recorder.active.value?.dir
+        for (r in recs) if (r.dir != recording) r.dir.deleteRecursively()
         changed()
     }
 }

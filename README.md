@@ -29,7 +29,7 @@ should work on any Android 16+ phone with Bluetooth LE.
   - raw ECG (130 Hz, µV),
   - accelerometer (25 Hz), used to estimate breathing rate.
 - **Runs in the background**: recording continues with the screen off or while you use other apps,
-  until you stop it or exit from the notification. Data is written to disk as it arrives, so
+  until you stop it or exit the app. Data is written to disk as it arrives, so
   multi-day recordings don't fill memory.
 - **No gaps when the phone is out of range**: while recording, the strap also keeps its own
   copy of every beat (RR intervals) in its memory. When the phone is back in range, the app
@@ -38,14 +38,22 @@ should work on any Android 16+ phone with Bluetooth LE.
   next time the strap connects. Raw ECG and motion (and so breathing) can't be stored on the
   strap, so those keep their gaps. Details below.
 - **Keep screen on** toggle for workouts.
+- **Exit**: the power button on the home screen (or Exit in the notification) closes the app
+  completely: it saves a recording in progress (asks first), finishes the strap's backup,
+  disconnects from the strap and stops, so nothing keeps running in the background.
 - **Records**: list of sessions (date and time), each with an activity icon you can change
   (general, running, wrestling, yoga, weight lifting). A record shows:
   - heart-rate chart over coloured zone bands, with a scrubber,
-  - time in each heart-rate zone (zones are 50–100 % of your max HR, default 190, adjustable),
+  - time in each heart-rate zone (zones are 50–100 % of your max HR, default 190, adjustable).
+    The max goes up by itself when a recording goes higher for at least 5 seconds, so a single
+    wrong reading from a loose strap can't raise it,
   - HRV: RMSSD, SDNN, pNN50, mean RR,
   - breathing rate (average / min / max, and how much of the session it could be measured).
+- **Deleting**: one record from its screen; several by long-pressing in the list (with Select
+  all); or all of them from the list's menu. Always asks first.
 - **Export**: one ZIP per record, or for a date range (all, last 7/30 days, this/last year,
-  custom). Every export contains everything, with absolute timestamps on every row:
+  custom). Records are kept on the phone by default, or can be deleted after a successful
+  export. Every export contains everything, with absolute timestamps on every row:
 
   | File | Contents |
   |---|---|
@@ -90,9 +98,10 @@ accept it.
    `Polar …` sensor and connects; the battery level appears when connected.
 2. Press **Start recording**. Press **Stop recording** when done.
 3. **Show records** opens the list. Tap a record for details, tap its icon to set the activity,
-   use the share icon to export it, or the bin to delete it.
-4. To leave the sensor alone, use **Exit** in the app's notification (or swipe the app away when not
-   recording).
+   use the share icon to export it, or the bin to delete it. Long-press records to select and
+   delete several.
+4. When done, tap the **power button** on the home screen (or **Exit** in the notification) to
+   close the app completely and free the sensor.
 
 ## Building and installing
 
@@ -150,6 +159,7 @@ android/app/src/main/java/dev/hrmonitor/
   RecordStore.kt        record folders, metadata, loading
   Summaries.kt          cached per-record statistics
   Exporter.kt           ZIP export (runs in ExportService)
+  AppExit.kt            closes the app completely (save, finish backup, disconnect, stop)
   ui/                   Jetpack Compose screens
 h10_monitor.py          Mac script
 ```

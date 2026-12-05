@@ -144,7 +144,9 @@ fun HeartRateChart(rec: RecordInfo, hr: Series?) {
 
         // ---- Time in zones ----
         if (data.size > 1) {
-            val peak = remember(data) { data.ys.maxOrNull()?.roundToInt() ?: 0 }
+            val peak = remember(data) {
+                HrZones.sustainedMax(List(data.size) { dev.hrmonitor.HrPoint(data.xs[it], data.ys[it].roundToInt()) })
+            }
             if (peak > maxHr) {
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -224,7 +226,8 @@ private fun MaxHrDialog(current: Int, onDismiss: () -> Unit, onSave: (Int) -> Un
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "Zones are 50/60/70/80/90% of this. Use your measured max if you know it " +
-                        "(a rough estimate is 220 − age).",
+                        "(a rough estimate is 220 − age). It also goes up by itself when a " +
+                        "recording goes higher for at least 5 seconds.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 OutlinedTextField(

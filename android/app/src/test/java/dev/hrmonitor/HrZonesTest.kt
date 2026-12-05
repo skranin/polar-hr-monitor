@@ -21,3 +21,26 @@ class HrZonesTest {
         assertArrayEquals(floatArrayOf(9f, 0f, 0f, 10f, 4f), t, 0.01f)
     }
 }
+
+class SustainedMaxTest {
+    private fun pts(vararg bpm: Int) = bpm.mapIndexed { i, b -> HrPoint(i.toFloat(), b) }
+
+    @Test
+    fun oneBeatSpikeIsIgnored() {
+        // 150 for 10 s with a single 215 glitch
+        val p = pts(150, 150, 150, 150, 215, 150, 150, 150, 150, 150)
+        org.junit.Assert.assertEquals(150, HrZones.sustainedMax(p))
+    }
+
+    @Test
+    fun heldPeakCounts() {
+        val p = pts(150, 160, 185, 186, 188, 187, 186, 185, 170, 160)
+        org.junit.Assert.assertEquals(185, HrZones.sustainedMax(p))
+    }
+
+    @Test
+    fun gapsDontJoinWindows() {
+        val p = listOf(HrPoint(0f, 195), HrPoint(1f, 195), HrPoint(30f, 195), HrPoint(31f, 195))
+        org.junit.Assert.assertEquals(0, HrZones.sustainedMax(p))
+    }
+}

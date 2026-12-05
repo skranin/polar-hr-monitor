@@ -1,5 +1,9 @@
 package dev.hrmonitor.ui
 
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Dialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -17,10 +21,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,6 +78,8 @@ fun ExportScreen(records: List<RecordInfo>, onBack: () -> Unit) {
     var customFrom by rememberSaveable { mutableStateOf<String?>(null) }
     var customTo by rememberSaveable { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
+    // Keep the records on the phone unless asked otherwise (not remembered: always starts at keep).
+    var deleteAfter by rememberSaveable { mutableStateOf(false) }
     var showPicker by remember { mutableStateOf(false) }
     val exportState by Exporter.state.collectAsState()
 
@@ -96,7 +105,7 @@ fun ExportScreen(records: List<RecordInfo>, onBack: () -> Unit) {
     }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        if (uri != null) Exporter.exportZip(context, selected, uri)
+        if (uri != null) Exporter.exportZip(context, selected, uri, deleteAfter)
     }
 
     Scaffold(
@@ -155,6 +164,28 @@ fun ExportScreen(records: List<RecordInfo>, onBack: () -> Unit) {
                 }
             }
 
+            ElevatedCard(cardModifier) {
+                Column(Modifier.padding(vertical = 8.dp).selectableGroup()) {
+                    Text(
+                        "After export",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                    ChoiceRow("Keep records on the phone", !deleteAfter) { deleteAfter = false }
+                    ChoiceRow("Delete them from the phone", deleteAfter) { deleteAfter = true }
+                    if (deleteAfter) {
+                        Text(
+                            "Deleted only if the export finishes successfully. Make sure the file is " +
+                                "saved somewhere safe (e.g. a cloud folder or your computer).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
             when (val st = exportState) {
                 is Exporter.State.Running -> ElevatedCard(cardModifier) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -194,7 +225,10 @@ fun ExportScreen(records: List<RecordInfo>, onBack: () -> Unit) {
                 },
                 enabled = selected.isNotEmpty() && exportState !is Exporter.State.Running,
                 modifier = cardModifier.height(56.dp),
-            ) { Text("Export ${selected.size} record(s)…", style = MaterialTheme.typography.titleMedium) }
+            ) { Text(
+                    if (deleteAfter) "Export and delete ${selected.size} record(s)…" else "Export ${selected.size} record(s)…",
+                    style = MaterialTheme.typography.titleMedium,
+                ) }
         }
     }
 
@@ -203,26 +237,85 @@ fun ExportScreen(records: List<RecordInfo>, onBack: () -> Unit) {
         val pickerState = rememberDateRangePickerState(
             initialSelectedStartDateMillis = utc(from),
             initialSelectedEndDateMillis = utc(to),
+            // No records in the future: only days up to today can be picked.
+            yearRange = firstDay.year..today.year,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= utc(today)
+                override fun isSelectableYear(year: Int) = year <= today.year
+            },
         )
-        DatePickerDialog(
+        // Full screen, as Material recommends for range pickers: a dialog is too small on the cover screen.
+        Dialog(
             onDismissRequest = { showPicker = false },
-            confirmButton = {
-                TextButton(
-                    enabled = pickerState.selectedStartDateMillis != null,
-                    onClick = {
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = {},
+                        navigationIcon = {
+                            IconButton(onClick = { showPicker = false }) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
+                        },
+                        actions = {
+                            TextButton(
+                                enabled = pickerState.selectedStartDateMillis != null,
+                                onClick = {
                         val toDate = { ms: Long -> Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate() }
                         val start = toDate(pickerState.selectedStartDateMillis!!)
                         customFrom = start.toString()
                         customTo = (pickerState.selectedEndDateMillis?.let(toDate) ?: start).toString()
                         preset = RangePreset.Custom
                         showPicker = false
+                                },
+                            ) { Text("Save") }
+                        },
+                    )
+                },
+            ) { padding ->
+                val toDay = { ms: Long? -> ms?.let { java.time.Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() } }
+                val start = toDay(pickerState.selectedStartDateMillis)
+                val end = toDay(pickerState.selectedEndDateMillis)
+                val long = java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault())
+                val short = java.time.format.DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
+                // "3 Dec – 4 Dec 2026": the year once, so it fits on narrow screens.
+                val headline = when {
+                    start == null -> "Start  –  End"
+                    end == null -> "${start.format(long)}  –  End"
+                    start.year == end.year -> "${start.format(short)}  –  ${end.format(long)}"
+                    else -> "${start.format(long)} – ${end.format(long)}"
+                }
+                DateRangePicker(
+                    state = pickerState,
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    title = {
+                        Text("Select dates", style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(start = 24.dp, end = 12.dp, top = 8.dp))
                     },
-                ) { Text("OK") }
-            },
-            dismissButton = { TextButton(onClick = { showPicker = false }) { Text("Cancel") } },
-        ) {
-            DateRangePicker(state = pickerState, modifier = Modifier.weight(1f))
+                    headline = {
+                        Text(
+                            headline,
+                            style = MaterialTheme.typography.titleLarge,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            maxLines = 1,
+                            modifier = Modifier.padding(start = 24.dp, end = 12.dp, bottom = 12.dp),
+                        )
+                    },
+                    showModeToggle = false,
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun ChoiceRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null, modifier = Modifier.padding(8.dp))
+        Text(label)
     }
 }
 

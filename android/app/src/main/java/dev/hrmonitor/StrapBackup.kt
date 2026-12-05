@@ -59,6 +59,7 @@ object StrapBackup {
     val lastFilled = _lastFilled.asStateFlow()
 
     private lateinit var sp: SharedPreferences
+    private lateinit var appCtx: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     private var started = false
@@ -85,7 +86,8 @@ object StrapBackup {
     fun start(ctx: Context) {
         if (started) return
         started = true
-        sp = ctx.applicationContext.getSharedPreferences("strap_backup", Context.MODE_PRIVATE)
+        appCtx = ctx.applicationContext
+        sp = appCtx.getSharedPreferences("strap_backup", Context.MODE_PRIVATE)
         scope.launch {
             combine(HeartRateMonitor.psftpReady, Recorder.active) { ready, active -> ready to active?.dir?.path }
                 .distinctUntilChanged()
@@ -122,12 +124,12 @@ object StrapBackup {
                 }
                 _state.value = State.Busy("waiting for live data")
                 delay(ANCHOR_WAIT_MS)
-                lock.withLock { sync(seg, restartFor = seg) }
+                lock.withLock { if (segment == seg) sync(seg, restartFor = seg) }
                 segment?.let { keepSegmentFresh(it) }
             }
             // A backup from a record that has ended: finish it.
             seg != null -> {
-                lock.withLock { sync(seg, restartFor = null) }
+                lock.withLock { if (segment == seg) sync(seg, restartFor = null) }
                 if (activeDir != null) startFor(activeDir)
             }
             // Recording, no backup yet.
@@ -140,8 +142,21 @@ object StrapBackup {
     private suspend fun keepSegmentFresh(seg: Segment) {
         val due = seg.segStartMs + MAX_SEGMENT_MS - System.currentTimeMillis()
         if (due > 0) delay(due)
-        lock.withLock { sync(seg, restartFor = seg) }
+        lock.withLock { if (segment == seg) sync(seg, restartFor = seg) }
         segment?.let { keepSegmentFresh(it) }
+    }
+
+    /**
+     * For exiting the app (recording already stopped): downloads and ends the sensor's backup
+     * now if the sensor is connected. Otherwise it stays pending for the next connection.
+     */
+    suspend fun finish() {
+        if (!started || !HeartRateMonitor.psftpReady.value) return
+        lock.withLock {
+            val seg = segment ?: return
+            if (Recorder.active.value?.dir?.path == seg.recDir) return // still recording
+            sync(seg, restartFor = null)
+        }
     }
 
     private suspend fun startFor(activeDir: String) {
@@ -236,6 +251,7 @@ object StrapBackup {
         } else {
             RecordStore.mergeFilled(dir)
             RecordStore.changed()
+            HrZones.updateMaxFrom(dir)?.let { Recorder.notifyMaxHr(appCtx, it) }
         }
         return beats.size
     }
