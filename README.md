@@ -4,8 +4,6 @@ A small personal Android app (plus a Mac command-line script) that talks **direc
 Polar H10 chest strap over Bluetooth. No Polar account, no cloud, no sign-in: the data stays on
 your phone until you export it.
 
-It was built for one phone (a Samsung Galaxy Z Fold 7) and is not published to any store, but it
-should work on any Android 16+ phone with Bluetooth LE.
 
 > Not affiliated with or endorsed by Polar Electro. "Polar" and "H10" are used only to name the
 > sensor this app works with.
