@@ -120,6 +120,13 @@ object Recorder {
         }
     }
 
+    /** Adds beats recovered from the sensor's memory to the live graph. */
+    fun addFilled(dir: File, beats: List<Beat>) {
+        if (_active.value?.dir != dir || beats.isEmpty()) return
+        val added = beats.map { HrPoint(it.tSec, Math.round(60_000f / it.rrMs)) }
+        _points.update { pts -> (pts + added).sortedBy { it.tSec } }
+    }
+
     fun stop(ctx: Context) {
         val current = _active.value ?: return
         val j = job
@@ -132,6 +139,7 @@ object Recorder {
             } else {
                 val meta = current.meta.copy(endMs = System.currentTimeMillis())
                 RecordStore.writeMeta(current.dir, meta)
+                RecordStore.mergeFilled(current.dir) // beats recovered during the recording
                 Summaries.get(current.dir, meta) // analyze now, so the list opens instantly
             }
             _active.value = null

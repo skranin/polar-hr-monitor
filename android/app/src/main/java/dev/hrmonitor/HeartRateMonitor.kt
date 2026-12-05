@@ -22,10 +22,17 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import java.util.UUID
 
 /**
@@ -33,6 +40,8 @@ import java.util.UUID
  *  - heart rate + RR intervals (standard BLE Heart Rate Service), always;
  *  - ECG and accelerometer (Polar PMD service), when requested with [setStreams];
  *  - battery level (standard Battery Service), polled.
+ * It also gives access to the sensor's file transfer service ([psftp]), used to back up
+ * a recording in the sensor's own memory (see [StrapBackup]).
  * Reconnects automatically if the connection drops.
  *
  * All Bluetooth state is handled on the main thread. Android allows one GATT
@@ -51,6 +60,9 @@ object HeartRateMonitor {
     private val PMD_SERVICE = UUID.fromString("fb005c80-02e7-f387-1cad-8acd2d8df0c8")
     private val PMD_CONTROL = UUID.fromString("fb005c81-02e7-f387-1cad-8acd2d8df0c8")
     private val PMD_DATA = UUID.fromString("fb005c82-02e7-f387-1cad-8acd2d8df0c8")
+    private val PSFTP_SERVICE = uuid16(0xFEEE)
+    private val PSFTP_MTU = UUID.fromString("fb005c51-02e7-f387-1cad-8acd2d8df0c8")
+    private val PSFTP_D2H = UUID.fromString("fb005c52-02e7-f387-1cad-8acd2d8df0c8")
 
     private const val SCAN_WINDOW_MS = 30_000L
     private const val OP_TIMEOUT_MS = 5_000L
@@ -80,6 +92,10 @@ object HeartRateMonitor {
     private val _streamError = MutableStateFlow<String?>(null)
     val streamError = _streamError.asStateFlow()
 
+    /** True when the sensor's file transfer service is ready for [psftp]. */
+    private val _psftpReady = MutableStateFlow(false)
+    val psftpReady = _psftpReady.asStateFlow()
+
     private val _samples = MutableSharedFlow<HrSample>(extraBufferCapacity = 256)
     val samples = _samples.asSharedFlow()
 
@@ -99,6 +115,9 @@ object HeartRateMonitor {
     private var gatt: BluetoothGatt? = null
     private var device: BluetoothDevice? = null
     private var everConnected = false
+    private var mtu = 23
+    private val psftpFrames = Channel<ByteArray>(Channel.UNLIMITED)
+    private val psftpLock = Mutex()
 
     private val ops = ArrayDeque<(BluetoothGatt) -> Boolean>()
     private var opBusy = false
@@ -257,6 +276,8 @@ object HeartRateMonitor {
         pmdReady = false
         runningStreams.clear()
         pendingStarts.clear()
+        _psftpReady.value = false
+        mtu = 23
     }
 
     private fun teardown() {
@@ -363,6 +384,40 @@ object HeartRateMonitor {
         reconcileStreams() // e.g. stop a stream that was un-wanted while starting
     }
 
+    // ---- File transfer (PS-FTP) ----
+
+    /**
+     * Sends one PS-FTP message (see [Psftp.query] / [Psftp.request]) and returns the reply.
+     * One message at a time; fails if the sensor disconnects or doesn't answer.
+     */
+    suspend fun psftp(message: ByteArray, timeoutMs: Long = 30_000): ByteArray = psftpLock.withLock {
+        if (!_psftpReady.value) throw IOException("Sensor file transfer not available")
+        while (psftpFrames.tryReceive().isSuccess) { /* drop stale frames */ }
+        withContext(Dispatchers.Main) {
+            for (frame in Psftp.frames(message, mtu - 3)) enqueue { g ->
+                val ch = g.getService(PSFTP_SERVICE)?.getCharacteristic(PSFTP_MTU) ?: return@enqueue false
+                val type = if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0)
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                g.writeCharacteristic(ch, frame, type) == BluetoothStatusCodes.SUCCESS
+            }
+        }
+        val reader = Psftp.Reader()
+        var waited = 0L
+        while (true) {
+            if (!_psftpReady.value) throw IOException("Sensor disconnected")
+            val frame = withTimeoutOrNull(1_000) { psftpFrames.receive() }
+            if (frame == null) {
+                waited += 1_000
+                if (waited >= timeoutMs) throw IOException("Sensor did not answer")
+                continue
+            }
+            waited = 0
+            reader.feed(frame)?.let { return@withLock it }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        throw IllegalStateException()
+    }
+
     // ---- GATT callbacks (binder thread: hop to main) ----
 
     private val gattCallback = object : BluetoothGattCallback() {
@@ -399,6 +454,7 @@ object HeartRateMonitor {
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
             main.post {
                 Log.i(TAG, "MTU $mtu")
+                if (status == BluetoothGatt.GATT_SUCCESS) this@HeartRateMonitor.mtu = mtu
                 opDone()
             }
         }
@@ -423,6 +479,10 @@ object HeartRateMonitor {
                     enableNotifications(PMD_SERVICE, PMD_CONTROL)
                     enableNotifications(PMD_SERVICE, PMD_DATA)
                 }
+                if (g.getService(PSFTP_SERVICE)?.getCharacteristic(PSFTP_MTU) != null) {
+                    enableNotifications(PSFTP_SERVICE, PSFTP_MTU)
+                    enableNotifications(PSFTP_SERVICE, PSFTP_D2H)
+                }
             }
         }
 
@@ -434,6 +494,11 @@ object HeartRateMonitor {
                     HR_MEASUREMENT -> if (ok) {
                         everConnected = true
                         _status.value = Status.Connected
+                    }
+                    PSFTP_D2H -> {
+                        // Both PS-FTP notifications are on (MTU was enabled just before).
+                        _psftpReady.value = ok
+                        if (!ok) Log.w(TAG, "Enabling file transfer failed: $status")
                     }
                     PMD_DATA -> if (ok) {
                         pmdReady = true
@@ -484,6 +549,7 @@ object HeartRateMonitor {
                     is PmdParser.AccFrame -> _acc.tryEmit(frame)
                 }
                 PMD_CONTROL -> PmdParser.parseResponse(value)?.let { r -> main.post { onPmdResponse(r) } }
+                PSFTP_MTU -> psftpFrames.trySend(value)
                 BATTERY_LEVEL -> if (value.isNotEmpty()) _battery.value = value[0].toInt() and 0xFF
             }
         }

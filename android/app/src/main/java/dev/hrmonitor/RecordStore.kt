@@ -72,6 +72,8 @@ class AccData(val t: FloatArray, val x: IntArray, val y: IntArray, val z: IntArr
  */
 object RecordStore {
     const val HR_FILE = "hr.csv"
+    /** Beats recovered from the sensor's memory while recording; merged into hr.csv at the end. */
+    const val HR_FILLED_FILE = "hr_filled.csv"
     const val ECG_FILE = "ecg.csv"
     const val ACC_FILE = "acc.csv"
     const val BREATHING_FILE = "breathing.csv"
@@ -260,6 +262,55 @@ object RecordStore {
             avgPerMin = if (y.isEmpty()) null else y.average().toFloat(),
             measurable = if (windows == 0) 0f else y.size.toFloat() / windows,
         )
+    }
+
+    /** hr.csv rows for beats recovered from the sensor's memory (one row per beat). */
+    fun filledHrLines(beats: List<Beat>, startMs: Long, zone: ZoneId): List<String> {
+        val out = ArrayList<String>(beats.size)
+        for (i in beats.indices) {
+            // Heart rate as the average of the last 3 beats, like a sensor would report it.
+            val from = maxOf(0, i - 2)
+            var sum = 0
+            for (k in from..i) sum += beats[k].rrMs
+            val bpm = Math.round(60_000f * (i - from + 1) / sum)
+            val timeMs = startMs + Math.round(beats[i].tSec * 1000.0)
+            out += formatHrLine(HrSample(timeMs, bpm, listOf(beats[i].rrMs), null), startMs, zone)
+        }
+        return out
+    }
+
+    /**
+     * Merges hr_filled.csv into hr.csv, in time order, for a finished record. Returns true if
+     * anything was merged. hr.csv's change also makes the cached summary recompute.
+     */
+    fun mergeFilled(dir: File): Boolean {
+        val filled = File(dir, HR_FILLED_FILE)
+        if (!filled.exists()) return false
+        val hr = File(dir, HR_FILE)
+        val rows = ArrayList<Pair<Double, String>>()
+        for (f in listOf(hr, filled)) {
+            if (!f.exists()) continue
+            f.forEachDataLine { line ->
+                val t = line.split(',').getOrNull(1)?.toDoubleOrNull() ?: return@forEachDataLine
+                rows += t to line
+            }
+        }
+        rows.sortBy { it.first }
+        val tmp = File(dir, "$HR_FILE.tmp")
+        tmp.bufferedWriter().use { w ->
+            w.write(HR_HEADER)
+            w.newLine()
+            for ((_, line) in rows) {
+                w.write(line)
+                w.newLine()
+            }
+        }
+        if (!tmp.renameTo(hr)) {
+            tmp.delete()
+            return false
+        }
+        filled.delete()
+        return true
     }
 
     fun delete(rec: RecordInfo) {

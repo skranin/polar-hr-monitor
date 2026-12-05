@@ -31,6 +31,12 @@ should work on any Android 16+ phone with Bluetooth LE.
 - **Runs in the background**: recording continues with the screen off or while you use other apps,
   until you stop it or exit from the notification. Data is written to disk as it arrives, so
   multi-day recordings don't fill memory.
+- **No gaps when the phone is out of range**: while recording, the strap also keeps its own
+  copy of every beat (RR intervals) in its memory. When the phone is back in range, the app
+  downloads that copy and fills the gap in heart rate and HRV, and the recording stays one record.
+  If the phone is out of range (or the app was closed) when you press Stop, the gap is filled the
+  next time the strap connects. Raw ECG and motion (and so breathing) can't be stored on the
+  strap, so those keep their gaps. Details below.
 - **Keep screen on** toggle for workouts.
 - **Records**: list of sessions (date and time), each with an activity icon you can change
   (general, running, wrestling, yoga, weight lifting). A record shows:
@@ -58,6 +64,26 @@ should work on any Android 16+ phone with Bluetooth LE.
   sleeping). During exercise it reports "moving" instead of guessing.
 - None of this is a medical device.
 
+## How gap filling works
+
+The H10 can record one session of RR intervals (about 20 hours) into its own memory, even with
+no phone connected. The app uses this as a backup:
+
+1. **Start recording**: the app also starts the strap's internal RR recording.
+2. **Out of range**: the live graph pauses; the strap keeps recording.
+3. **Back in range**: after 30 s of fresh live beats, the app stops the strap's recording,
+   downloads it, fills the gap, and starts a new one. Restarting at each download (and every
+   12 h anyway) keeps the strap's memory from filling up on long recordings.
+4. The strap's copy has no timestamps, only a list of beat-to-beat intervals. Every heart
+   rhythm is irregular, so the last 10 live beats before the gap and the first 10 after it are
+   found in the copy by their pattern. The beats in between are the missing ones; their timing
+   is stretched slightly so they end exactly at the live beat after the gap.
+
+While recording, a line under REC shows the backup state (for example "Sensor backup on · last
+gap filled (35 beats)"). Recovered beats are kept in `hr_filled.csv` during the recording and
+merged into `hr.csv` when it stops. The first time, Android may ask to pair with the strap:
+accept it.
+
 ## Using the app
 
 1. Put on the strap (moisten the electrodes) and open the app. It finds the first nearby
@@ -76,7 +102,7 @@ debugging enabled.
 ```sh
 cd android
 ./gradlew assembleDebug                 # build
-./gradlew testDebugUnitTest             # unit tests (parsers, HRV, breathing, export)
+./gradlew testDebugUnitTest             # unit tests (parsers, HRV, breathing, export, gap filling)
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -100,7 +126,13 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - Heart rate and RR intervals: the standard Bluetooth Heart Rate Service (`0x180D` / `0x2A37`).
 - Battery: Battery Service (`0x180F`).
 - ECG and accelerometer: Polar's PMD service (`FB005C80-02E7-F387-1CAD-8ACD2D8DF0C8`), started with
-  the documented PMD control-point commands. No Polar SDK is used.
+  the documented PMD control-point commands.
+- The strap's internal recording (gap filling): Polar's simple file transfer protocol (PS-FTP,
+  service `0xFEEE`), with a minimal protobuf encoder/decoder.
+
+The Polar SDK library is not used. The PS-FTP part (`Psftp.kt`) was written from the protocol as
+implemented in the [Polar BLE SDK](https://github.com/polarofficial/polar-ble-sdk),
+Copyright © Polar Electro Oy, used under the Polar SDK license.
 
 ## Project layout
 
@@ -111,6 +143,9 @@ android/app/src/main/java/dev/hrmonitor/
   PmdParser.kt          Polar PMD commands and ECG/accelerometer frames
   Recorder.kt           writes a recording to disk while it runs
   SensorService.kt      foreground service that keeps the sensor connected
+  Psftp.kt              PS-FTP framing and messages for the strap's internal recording
+  StrapBackup.kt        keeps a backup on the strap and downloads it after dropouts
+  GapFill.kt            lines the strap's beats up with the live ones and fills gaps
   Analysis.kt           HRV and breathing estimation
   RecordStore.kt        record folders, metadata, loading
   Summaries.kt          cached per-record statistics

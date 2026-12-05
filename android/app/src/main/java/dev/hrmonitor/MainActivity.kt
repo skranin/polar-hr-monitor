@@ -26,6 +26,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         dev.hrmonitor.Settings.init(this)
         LiveBreathing.start()
+        StrapBackup.start(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {

@@ -100,6 +100,7 @@ import dev.hrmonitor.LiveBreathing
 import dev.hrmonitor.RecordInfo
 import dev.hrmonitor.Recorder
 import dev.hrmonitor.Settings
+import dev.hrmonitor.StrapBackup
 import dev.hrmonitor.formatClock
 import dev.hrmonitor.formatDuration
 import kotlinx.coroutines.Dispatchers
@@ -377,6 +378,7 @@ private fun HeroCard(modifier: Modifier, onRequestPermissions: () -> Unit, onOpe
                     Text("REC  ${formatHms(elapsed.toFloat())}", style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.error)
                 }
+                BackupNote()
                 Spacer(Modifier.height(8.dp))
                 val hrSeries = remember(points) { points.toSeries() }
                 LineChart(
@@ -424,6 +426,26 @@ private fun ScreenOnToggle(on: Boolean, onToggle: () -> Unit) {
         )
         Text(if (on) "Screen on" else "Auto-off", style = MaterialTheme.typography.labelLarge, color = fg)
     }
+}
+
+/** One line about the sensor's own backup of the recording (fills gaps when out of range). */
+@Composable
+private fun BackupNote() {
+    val state by StrapBackup.state.collectAsState()
+    val filled by StrapBackup.lastFilled.collectAsState()
+    val text = when (val s = state) {
+        StrapBackup.State.On -> "Sensor backup on" + if (filled > 0) " · last gap filled ($filled beats)" else ""
+        is StrapBackup.State.Busy -> "Sensor backup: ${s.what}…"
+        is StrapBackup.State.Error -> "Sensor backup: ${s.message}"
+        StrapBackup.State.Unsupported -> "Sensor has no internal backup"
+        StrapBackup.State.Off -> "Sensor backup: out of range, will fill the gap on return"
+    }
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = if (state is StrapBackup.State.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+    )
 }
 
 @Composable
